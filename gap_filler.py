@@ -1,4 +1,10 @@
-import os,re,sys,time,json
+# 29 Dec 2026: every company website is now read in its own separate process with a strict time limit.
+# Why: one website that never finished answering froze the whole run (row 21930, every day), so older rows were never reached.
+# Also new: several companies at the same time (GAP_FILLER_WORKERS), and a company is no longer marked as checked when the
+# Google search itself failed. All sheet saves still happen one by one, in the main process.
+import os,re,sys,time,json,signal,threading
+import multiprocessing as mp
+from concurrent.futures import ThreadPoolExecutor,wait,FIRST_COMPLETED
 from datetime import datetime,timedelta
 from urllib.parse import urljoin,urlparse
 import requests
@@ -177,7 +183,7 @@ def F7(nm):
         except Exception as e:
             print(f"  [warn] Serper API error for '{nm}' (attempt {at}/2): {e}",file=sys.stderr)
             if at==2:
-                return None
+                return False
             time.sleep(3)
     for it in rs.get("organic",[]):
         lk=it.get("link","")
@@ -339,39 +345,105 @@ def F16(wu,br):
 C16=int(os.environ.get("GAP_FILLER_MAX_SECONDS_PER_COMPANY","120"))
 
 
-def F18(se,br,i,row):
+C30=max(1,int(os.environ.get("GAP_FILLER_WORKERS","4")))
+C31=int(os.environ.get("GAP_FILLER_KILL_AFTER_SECONDS",str(C16+90)))
+C32=threading.Lock()
+
+
+def F20(q,wt,used):
+    # runs in a separate process: finds the email on one website, then sends back the result and the counters
+    C10["scraperapi_pages"]=used
+    fe=None
+    px=None
+    br=None
+    try:
+        px=sync_playwright().start()
+        br=px.chromium.launch(headless=True)
+        fe=F16(wt,br)
+    except Ex:
+        print(f"  [warn] Browser crashed on '{wt}'.",file=sys.stderr)
+    except Exception as e:
+        print(f"  [error] Problem on '{wt}': {e}",file=sys.stderr)
+    q.put((fe,C10["scraperapi_pages"]-used,C10["blocked_pages"],C10["scraperapi_emails"]))
+    q.close()
+    q.join_thread()
+    sys.stdout.flush()
+    # the main process stops this one together with its browser (closing a stuck browser can also hang)
+    time.sleep(60)
+    os._exit(0)
+
+
+def F23(pid):
+    # stops a process and everything it started (the browser runs in its own group, so the whole family is looked up)
+    kids={}
+    for d in os.listdir("/proc"):
+        if d.isdigit():
+            try:
+                with open(f"/proc/{d}/stat") as f:
+                    kids.setdefault(int(f.read().rsplit(")",1)[1].split()[1]),[]).append(int(d))
+            except Exception:
+                pass
+    al=[pid]
+    for x in al:
+        al.extend(kids.get(x,[]))
+    for x in al:
+        try:
+            os.kill(x,signal.SIGKILL)
+        except Exception:
+            pass
+
+
+def F21(wt):
+    # starts F20 and stops it, with its browser, when the time limit is over
+    ct=mp.get_context("spawn")
+    q=ct.Queue()
+    with C32:
+        used=C10["scraperapi_pages"]
+    p=ct.Process(target=F20,args=(q,wt,used))
+    p.start()
+    try:
+        fe,a,b,c=q.get(timeout=C31)
+    except Exception:
+        print(f"  [skip] '{wt}' was stuck for {C31} seconds. Stopped it and moved on.")
+        fe,a,b,c=None,1,0,0
+    F23(p.pid)
+    p.join(10)
+    with C32:
+        C10["scraperapi_pages"]+=a
+        C10["blocked_pages"]+=b
+        C10["scraperapi_emails"]+=c
+    return fe
+
+
+def F18(i,row):
     nm=row[0] if len(row)>0 else ""
     cw=row[1] if len(row)>1 else ""
     ce=row[2] if len(row)>2 else ""
     wm=cw in ("","N/A")
     em=ce in ("","Not found")
     if not nm or (not wm and not em):
-        return "no_gaps"
+        return i,"no_gaps",None,None
     print(f"[Row {i}] Filling gaps for '{nm}' (website_missing={wm}, email_missing={em})")
     nw=cw
     ne=ce
     if wm:
         fw=F7(nm)
+        if fw is False:
+            return i,"search_failed",None,None
         if fw:
             nw=fw
-            print(f"  [found] Website: {fw}")
-        time.sleep(C5)
+            print(f"  [found] Website for '{nm}': {fw}")
     wt=nw if nw not in ("","N/A") else None
     if em and wt:
-        fe=F16(wt,br)
+        fe=F21(wt)
         if fe:
             ne=fe
-            print(f"  [found] Email: {fe}")
+            print(f"  [found] Email for '{nm}': {fe}")
         else:
             print(f"  [not found] No email found across site for '{nm}'")
-    stt="no_change"
     if nw!=cw or ne!=ce:
-        sv=F4(se,i,nw or "N/A",ne or "Not found")
-        if sv:
-            print(f"  [updated] Row {i} saved.")
-            stt="updated"
-    time.sleep(C5)
-    return stt
+        return i,"updated",nw or "N/A",ne or "Not found"
+    return i,"no_change",None,None
 
 
 C14=int(os.environ.get("GAP_FILLER_MAX_ROWS_PER_RUN","250"))
@@ -415,15 +487,44 @@ def F19():
     else:
         print("ScraperAPI backup is OFF because SCRAPERAPI_KEY is not set.")
     rs=time.time()
-    px=sync_playwright().start()
-    br=px.chromium.launch(headless=True)
+    print(f"Working on {C30} companies at the same time. A stuck website is stopped after {C31} seconds.")
+    sf=0
+    run={}
+
+    def F22(fu):
+        # saves one finished company (main process only, so the sheet is written by one writer)
+        nonlocal pc,fc,cs,sf
+        i,row=run.pop(fu)
+        try:
+            _,rz,w,e=fu.result()
+        except Exception as x:
+            print(f"  [error] Unexpected error on row {i} ('{row[0] if row else ''}'), skipping: {x}",file=sys.stderr)
+            fc+=1
+            return
+        if rz=="search_failed":
+            sf+=1
+            return
+        if rz=="updated":
+            if not F4(se,i,w,e):
+                fc+=1
+                return
+            print(f"  [updated] Row {i} saved.")
+            pc+=1
+        if rz in ("updated","no_change"):
+            cs+=1
+            F5(se,i)
+
+    ex=ThreadPoolExecutor(max_workers=C30)
     try:
         for i,row in ir:
-            if cs>=C14:
+            if cs+len(run)>=C14:
                 print(f"Reached the limit of {C14} companies searched for this run. Remaining rows will be picked up on the next run.")
                 break
             if (time.time()-rs)>C15*60:
                 print(f"Reached the time limit of {C15} minutes for this run. Remaining rows will be picked up on the next run.")
+                break
+            if sf>=10:
+                print("Google search (Serper) failed 10 times. Please check the Serper credits. Stopping this run, rows stay open for the next run.")
                 break
             re_+=1
             sdr=row[4] if len(row)>4 else ""
@@ -440,40 +541,24 @@ def F19():
             if str(cv).strip():
                 ac+=1
                 continue
-            rz=None
-            try:
-                rz=F18(se,br,i,row)
-            except Ex:
-                print(f"  [warn] Browser crashed on row {i}. Restarting browser and retrying this row.",file=sys.stderr)
-                try:
-                    br.close()
-                except Exception:
-                    pass
-                br=px.chromium.launch(headless=True)
-                try:
-                    rz=F18(se,br,i,row)
-                except Exception as e:
-                    print(f"  [error] Row {i} failed again after browser restart, skipping: {e}",file=sys.stderr)
-                    fc+=1
-            except Exception as e:
-                print(f"  [error] Unexpected error on row {i} ('{row[0] if row else ''}'), skipping: {e}",file=sys.stderr)
-                fc+=1
-            if rz in ("updated","no_change"):
-                cs+=1
-                if rz=="updated":
-                    pc+=1
-                F5(se,i)
+            nm=row[0] if len(row)>0 else ""
+            cw=row[1] if len(row)>1 else ""
+            ce=row[2] if len(row)>2 else ""
+            if not nm or (cw not in ("","N/A") and ce not in ("","Not found")):
+                continue
+            run[ex.submit(F18,i,row)]=(i,row)
+            while len(run)>=C30:
+                dn,_=wait(list(run),return_when=FIRST_COMPLETED)
+                for fu in dn:
+                    F22(fu)
+        while run:
+            dn,_=wait(list(run),return_when=FIRST_COMPLETED)
+            for fu in dn:
+                F22(fu)
     finally:
-        try:
-            br.close()
-        except Exception:
-            pass
-        try:
-            px.stop()
-        except Exception:
-            pass
+        ex.shutdown(wait=True)
     em_=round((time.time()-rs)/60,1)
-    print(f"\nDone in {em_} minutes. Examined {re_} rows. Searched {cs} companies. Filled gaps for {pc} companies. Skipped {ac} rows already checked earlier and {osk} rows older than the cutoff. {fc} companies skipped due to errors.")
+    print(f"\nDone in {em_} minutes. Examined {re_} rows. Searched {cs} companies. Filled gaps for {pc} companies. Skipped {ac} rows already checked earlier and {osk} rows older than the cutoff. {fc} companies skipped due to errors. {sf} left open because the Google search failed.")
     print(f"Blocked pages seen: {C10['blocked_pages']}. ScraperAPI pages used: {C10['scraperapi_pages']}/{C8}. Emails found through ScraperAPI: {C10['scraperapi_emails']}.")
 
 
