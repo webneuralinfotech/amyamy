@@ -14,7 +14,8 @@ from googleapiclient.discovery import build
 from playwright.sync_api import sync_playwright
 
 C13=int(os.environ.get("GAP_FILLER_MAX_DAYS_BACK","10"))
-C27=("linkedin.com","facebook.com","instagram.com","twitter.com","x.com","internshala.com","hellointern.in","unstop.com","naukri.com","glassdoor.com","indeed.com","youtube.com","wikipedia.org","justdial.com","crunchbase.com","google.com","ziprecruiter.com","tracxn.com","boardgamegeek.com","softonic.com","reddit.com","quora.com","medium.com","pinterest.com","apple.com","music.apple.com","spotify.com","app.spotify.com","play.google.com","apps.apple.com","amazon.com","amazon.in","flipkart.com","pharmeasy.in","1mg.com","netmeds.com","linktr.ee","bit.ly","tinyurl.com","zaubacorp.com","f6s.com","falconebiz.com","zoominfo.com","planetexim.net","find-and-update.company-information.service.gov.uk","company-information.service.gov.uk","indiamart.com","lawctopus.com","konfhub.com","usnews.com","ghar.tv","preqin.com","bebee.com","tohundguide.com","penguinrandomhouse.com","m.indiamart.com")
+# 29 Dec 2026: longer list. These are lists, dictionaries, news and social pages, never a company's own website.
+C27=("linkedin.com","facebook.com","instagram.com","twitter.com","x.com","internshala.com","hellointern.in","unstop.com","naukri.com","glassdoor.com","indeed.com","youtube.com","wikipedia.org","justdial.com","crunchbase.com","google.com","ziprecruiter.com","tracxn.com","boardgamegeek.com","softonic.com","reddit.com","quora.com","medium.com","pinterest.com","apple.com","music.apple.com","spotify.com","app.spotify.com","play.google.com","apps.apple.com","amazon.com","amazon.in","flipkart.com","pharmeasy.in","1mg.com","netmeds.com","linktr.ee","bit.ly","tinyurl.com","zaubacorp.com","f6s.com","falconebiz.com","zoominfo.com","planetexim.net","find-and-update.company-information.service.gov.uk","company-information.service.gov.uk","indiamart.com","lawctopus.com","konfhub.com","usnews.com","ghar.tv","preqin.com","bebee.com","tohundguide.com","penguinrandomhouse.com","m.indiamart.com","tofler.in","instafinancials.com","imdb.com","rocketreach.co","thecompanycheck.com","filesure.in","tradeindia.com","merriam-webster.com","dnb.com","pitchbook.com","indiatimes.com","ynos.in","trustpilot.com","share.google","glassdoor.co.in","scribd.com","bloomberg.com","theorg.com","taxcaller.com","finance.yahoo.com","sensibook.com","tiktok.com","olaw.in","yelp.com","clutch.co","threads.com","behance.net","registerkaro.in","magicpin.in","researchgate.net","sulekha.com","yourstory.com","indiafilings.com","tripadvisor.com","tripadvisor.in","store.steampowered.com","etsy.com","soundcloud.com","tenderkart.in","inc42.com","screener.in","fmcsa.dot.gov","signalhire.com","idealist.org","wedmegood.com","genius.com","wiktionary.org","exportersindia.com","quickcompany.in","zomato.com","britannica.com","infralens.in","dictionary.cambridge.org","dictionary.com","forbes.com","whitepages.com","jooble.org","finanvo.in","softwareadvice.com","justice.gov","ancestry.com","realestateindia.com","ambitionbox.com","apollo.io","goodreads.com","foundit.in","apna.co","shine.com","cutshort.io","instahyre.com","placementindia.com","freshersworld.com","workindia.in","hirist.com","hirist.tech","iimjobs.com","my.clevelandclinic.org","collinsdictionary.com","vocabulary.com","thefreedictionary.com","whatsapp.com","slideshare.net","issuu.com","bandcamp.com","urbandictionary.com","definitions.net","thesaurus.com","oxfordlearnersdictionaries.com","ldoceonline.com","99acres.com","magicbricks.com","housing.com","moneycontrol.com","livemint.com","companydetails.in","corporatedir.com","allindiaitr.com","opencorporates.com","mapquest.com","yellowpages.com","accel.com")
 C7=os.environ.get("SCRAPERAPI_KEY","").strip()
 
 
@@ -68,6 +69,9 @@ def F8(a,d=None):
         if x in s:
             continue
         if any(b in x for b in C23):
+            continue
+        ed=x.split("@")[-1].strip(".")
+        if any(ed==b or ed.endswith("."+b) for b in C33) and not (d and (d==ed or d.endswith("."+ed) or ed.endswith("."+d))):
             continue
         if x.endswith((".png",".jpg",".jpeg",".gif",".svg",".webp")):
             continue
@@ -128,6 +132,9 @@ def F13(u):
 
 
 C23=("sentry.io","wixpress.com","example.com","godaddy.com","yourdomain.com","domain.com","internshala.com","hellointern.in","sentry-next.wixpress.com","w3.org","schema.org")
+# 29 Dec 2026: emails of these places are never the email of a scraped company
+C34=tuple(s for s in C27 if s not in ("linkedin.com","facebook.com","instagram.com","twitter.com","x.com","youtube.com","google.com","share.google","linktr.ee","bit.ly","tinyurl.com"))
+C33=C27+("mysite.com","email.com","company.com","etprime.com","bloomberg.net","cambridge.org","people.inc")
 C6=15000
 
 
@@ -172,6 +179,18 @@ C12=5
 C3=os.environ["SERPER_API_KEY"]
 
 
+def F24(lk,nm=""):
+    # True when the link is on a site of the list above. The whole site name is compared, so "x.com" no longer blocks "abcx.com".
+    # A company that really owns such a site (for example Zomato and zomato.com) keeps it.
+    h=(urlparse(lk).hostname or "").lower()
+    n=re.sub(r"[^a-z0-9]","",str(nm).lower())
+    for bd in C27:
+        if h==bd or h.endswith("."+bd):
+            k=re.sub(r"[^a-z0-9]","",bd.split(".")[-2] if bd.count(".")<3 else bd)
+            return re.sub(r"(private|pvt|limited|ltd|llp|india|media|intermesh|technologies|services|group|com|in|inc)+$","",n) not in (k,re.sub(r"(india|com|in)$","",k)) or len(k)<2
+    return False
+
+
 def F7(nm):
     rs={}
     for at in range(1,3):
@@ -187,7 +206,7 @@ def F7(nm):
             time.sleep(3)
     for it in rs.get("organic",[]):
         lk=it.get("link","")
-        if not any(bd in lk for bd in C27):
+        if lk and not F24(lk,nm):
             return lk
     return None
 
@@ -434,6 +453,9 @@ def F18(i,row):
             nw=fw
             print(f"  [found] Website for '{nm}': {fw}")
     wt=nw if nw not in ("","N/A") else None
+    if wt and F24(wt,nm) and any(s in wt.lower() for s in C34):
+        print(f"  [skip] '{wt}' is a list page, not the company's own website.")
+        wt=None
     if em and wt:
         fe=F21(wt)
         if fe:
