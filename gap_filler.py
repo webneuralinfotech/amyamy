@@ -191,6 +191,25 @@ def F24(lk,nm=""):
     return False
 
 
+def F25(lk,nm):
+    # 29 Dec 2026: a front page is accepted. An inner page of a site is accepted only when the site name fits the company name,
+    # so a page about the company on somebody else's site (a list, a forum, a help page) is no longer saved as its website.
+    pa=urlparse(lk)
+    if len(pa.path.strip("/"))<=3:
+        return True
+    h=(pa.hostname or "").lower()
+    ps=[p for p in h.split(".") if p not in ("www","com","in","co","org","net","io","ai","app","dev","me","uk","us","gov","edu","ac")]
+    ho="".join(ps)
+    ws=[w for w in re.findall(r"[a-z0-9]+",str(nm).lower()) if w not in ("private","pvt","limited","ltd","llp","india","the","and","of","for","technologies","technology","solutions","services","group","company","consulting","digital","official","center","centre","inc")]
+    if any(len(w)>=4 and w in ho or len(w)==3 and w in ps for w in ws):
+        return True
+    j="".join(ws)
+    if len(j)>=3 and (j in ho or any(len(p)>=4 and p in j for p in ps)):
+        return True
+    ac="".join(w[0] for w in ws)
+    return len(ac)>=3 and any(p.startswith(ac) for p in ps)
+
+
 def F7(nm):
     rs={}
     for at in range(1,3):
@@ -206,7 +225,7 @@ def F7(nm):
             time.sleep(3)
     for it in rs.get("organic",[]):
         lk=it.get("link","")
-        if lk and not F24(lk,nm):
+        if lk and not F24(lk,nm) and F25(lk,nm):
             return lk
     return None
 
